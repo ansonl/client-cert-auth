@@ -1,37 +1,48 @@
 # Client-Cert-Auth
-### HTTPS server that verifies client certificate authenticity.
 
-##### Part of NAVFITOnline project [navfit99-js](https://github.com/ansonl/navfit99-js) and [navfit99-server](https://github.com/ansonl/navfit99-server)
+HTTPS service that verifies DoD Common Access Card (CAC) certificates and issues opaque login tokens backed by Redis.
 
-#### Steps:
+## Endpoints
 
-1. Install Go.
-2. Get code with `git clone https://github.com/ansonl/client-cert-auth.git` or `go get github.com/ansonl/client-cert-auth`.
-3.  Create system user with no login to run the program. `useradd -r -s /bin/false liusystem`
-4. If needing Redis auth token capability, create shell script `./setEnvVar.sh` containing `export REDIS_URL=XXX`. *XXX* is the Redis connection URL.
-5. Run `./grantCapabilityAndRun.sh`. The script does the following:
-  - Compile and install *client-cert-auth*  according to your Go setup.
-  - Run `./setEnvVar.sh` to set *$REDIS_URL*.
-  - Run `setcap` to set port binding capability on program executable.
-  - Run *client-cert-auth* as the created system user. 
+| Request | Response |
+| --- | --- |
+| `GET /verify` | On success, redirects with HTTP 303 to `FRONTEND_URL/user.html#token=<token>`. A missing certificate redirects to `FRONTEND_URL/?authError=1`. A rejected certificate or identity redirects to `FRONTEND_URL/?authError=2`. |
+| `POST /logout` | Accepts `Authorization: Bearer <token>`, deletes the matching session, and returns 204 even if the session has expired. A missing or malformed bearer header returns 401. |
+| `GET /uptime` | Returns 200 and a JSON object with `uptime_seconds`, `authenticated_users`, `successful_auths`, and `failed_auths` for this server run. |
 
+Users are counted once per verified DoD ID. Each `/verify` attempt counts as a success when it creates a session, or a failure otherwise. Login and logout return 503 on a Redis error. The uptime endpoint requires no credentials or Redis query.
 
-#### Features
+## Certificates and sessions
 
-- [`acme/autocert`](https://godoc.org/golang.org/x/crypto/acme/autocert) integrated to use [Let's Encrypt](https://letsencrypt.org/) certificates for machine. 
-- Displays the verified certificate chain when presented with client certificate.
-- OCSP checking (commented out)
-- Redirect to URLs based on
-  - No client certificate presented
-  - Invalid client certificate presented (failed verification)
-  - Verified client certificate presented
-- Generates random UUID on user request and stores in a REDIS database using the client certificate Subject.CommonName as user unique identifier.
+Verification checks the certificate chain, client authentication usage, and DoD PIV authentication policy. The DoD ID is the first ten digits of the certificate's PIV user principal name. Certificate revocation is unchecked. [DoD certificate profiles](https://dl.dod.cyber.mil/wp-content/uploads/pki-pke/pdf/unclass-dod_pki_nipr_cert_profiles.pdf)
 
+Each login creates a Redis hash named `session:<digest>` with fields `dodId` and `commonName`. The digest is the standard Base64 encoding of the token’s SHA-256 hash. The session expires 12 hours after login.
 
-#### Verifying DoD Common Access Card (CAC):
+## Configuration
 
-- You can find the most up to date DoD root and intermediate certificates at [DISA IASE tools](https://iase.disa.mil/pki-pke/Pages/tools.aspx) as *PKI CA Certificate Bundles: PKCS#7*. 
+| Variable | Setting |
+| --- | --- |
+| `REDIS_URL` | Required Redis connection URL. Use `rediss://` for TLS. |
+| `FRONTEND_URL` | HTTPS redirect base. Defaults to `https://navfit99.github.io`. |
+| `PORT` | HTTPS listener. Defaults to `443` in the binary and `8443` in the image. |
+| `AUTH_HOSTNAME`, `ACME_CACHE_DIR` | For automatic TLS, set the public hostname and persist the certificate cache (default `server-certs`). |
+| `TLS_CERT_FILE`, `TLS_KEY_FILE` | For mounted TLS credentials, set both PEM paths. Restart after replacing the files. |
+| `CA_ROOT_DIR`, `CA_INTERMEDIATE_DIR` | Default to `ca-roots` and `ca-intermediates`. The loader accepts DER and PEM, skips unusable entries, and requires at least one usable root. [DISA CA bundles](https://www.cyber.mil/pki-pke/tools-configuration-files/) · [Root fingerprints](https://usgovpki.apps.deas.ecs.mil/dod/cas-root/index.html) |
 
-#### References:
-https://github.com/jcbsmpsn/golang-https-example
-https://github.com/alexmullins/ocspchecker
+The CAC TLS handshake, HTTP reads and writes, and idle HTTPS and Redis connections each allow 10 minutes. Redis connect, TLS handshake, read, and write operations each allow 60 seconds.
+
+## Run
+
+Build with `go build -o client-cert-auth .` or use the included Dockerfile. The service handles TLS directly to receive the client certificate.
+
+On Coolify, set `PORT=8443` and use a Traefik TCP router with TLS passthrough. Replace `AUTH_HOSTNAME_HERE` with the public hostname. For automatic TLS, forward port 443 and persist `/app/server-certs` with write access for container UID 10001.
+
+```text
+traefik.enable=true
+traefik.docker.network=coolify
+traefik.tcp.routers.navfit99-auth.entrypoints=https
+traefik.tcp.routers.navfit99-auth.rule=HostSNI(`AUTH_HOSTNAME_HERE`)
+traefik.tcp.routers.navfit99-auth.tls.passthrough=true
+traefik.tcp.routers.navfit99-auth.service=navfit99-auth
+traefik.tcp.services.navfit99-auth.loadbalancer.server.port=8443
+```

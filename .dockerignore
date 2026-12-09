@@ -1,0 +1,8 @@
+**
+!go.mod
+!go.sum
+!*.go
+!ca-roots/
+!ca-roots/*.cer
+!ca-intermediates/
+!ca-intermediates/dod-id.pem
