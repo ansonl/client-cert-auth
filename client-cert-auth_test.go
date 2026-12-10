@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -47,6 +45,11 @@ func testUPNSAN(t *testing.T, upns ...string) pkix.Extension {
 
 func newTestCert(t *testing.T, issuer *tls.Certificate, name string, isCA bool, usages ...x509.ExtKeyUsage) *tls.Certificate {
 	t.Helper()
+	return newTestCertWithUPN(t, issuer, name, "0000000001123454@mil", isCA, usages...)
+}
+
+func newTestCertWithUPN(t *testing.T, issuer *tls.Certificate, name, upn string, isCA bool, usages ...x509.ExtKeyUsage) *tls.Certificate {
+	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +64,7 @@ func newTestCert(t *testing.T, issuer *tls.Certificate, name string, isCA bool, 
 	if isCA {
 		template.KeyUsage |= x509.KeyUsageCertSign
 	} else {
-		template.ExtraExtensions = []pkix.Extension{testUPNSAN(t, "0000000001123454@mil")}
+		template.ExtraExtensions = []pkix.Extension{testUPNSAN(t, upn)}
 	}
 	parent, signer := template, priv
 	if issuer != nil {
@@ -234,40 +237,38 @@ func TestVerifyOverTLS(t *testing.T) {
 	checkUptime(t)
 	checkUptime(t)
 
-	t.Run("accepted chain issues Java-compatible token", func(t *testing.T) {
-		resp := get(t, "/verify", clientCert)
-		location, err := resp.Location()
-		if resp.StatusCode != http.StatusSeeOther || err != nil || location.Host != "frontend.test" || location.Path != "/user.html" {
-			t.Fatalf("unexpected login callback: status %d, location %v, error %v", resp.StatusCode, location, err)
-		}
-		params, err := url.ParseQuery(location.Fragment)
-		if err != nil || location.RawQuery != "" || len(params) != 1 || len(params["token"]) != 1 {
-			t.Fatal("expected a token-only fragment")
-		}
-		rawLoginToken := params.Get("token")
-		digest := sha256.Sum256([]byte(rawLoginToken))
-		key := "session:" + base64.StdEncoding.EncodeToString(digest[:])
-		if rawLoginToken == "" || db.HGet(key, "dodId") != "0000000001" || db.HGet(key, "commonName") != editor {
-			t.Fatal("callback token did not resolve to the certificate identity")
-		}
-		successes++
-		users = 1
-		checkUptime(t)
-	})
-
-	t.Run("leaf only with configured issuer", func(t *testing.T) {
-		cert := newTestCert(t, local, "Leaf only", false, x509.ExtKeyUsageClientAuth)
-		resp := get(t, "/verify", cert)
-		location, err := resp.Location()
-		if resp.StatusCode != http.StatusSeeOther || err != nil ||
-			location.Path != "/user.html" || location.Fragment == "" {
-			t.Fatalf("leaf-only client failed login: status %d, location %v", resp.StatusCode, location)
-		}
-		// Both certificates have the same verified DoD ID despite different CNs.
-		successes++
-		users = 1
-		checkUptime(t)
-	})
+	renewed := newTestCert(t, local, "Leaf only", false, x509.ExtKeyUsageClientAuth)
+	alternate := newTestCertWithUPN(t, local, editor, "0000000001123452@mil", false, x509.ExtKeyUsageClientAuth)
+	for _, tc := range []struct {
+		name   string
+		cert   *tls.Certificate
+		wantID string
+	}{
+		{"accepted chain issues Java-compatible token", clientCert, "0000000001123454"},
+		{"renewal with same PIV ID and new name", renewed, "0000000001123454"},
+		{"second CAC for same person has separate PIV ID", alternate, "0000000001123452"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := get(t, "/verify", tc.cert)
+			location, err := resp.Location()
+			if resp.StatusCode != http.StatusSeeOther || err != nil || location.Host != "frontend.test" || location.Path != "/user.html" {
+				t.Fatalf("unexpected login callback (status %d)", resp.StatusCode)
+			}
+			params, err := url.ParseQuery(location.Fragment)
+			if err != nil || location.RawQuery != "" || len(params) != 1 || len(params["token"]) != 1 {
+				t.Fatal("expected a token-only fragment")
+			}
+			rawLoginToken := params.Get("token")
+			sealed, err := db.Get(sessionKey(rawLoginToken))
+			if rawLoginToken == "" || err != nil {
+				t.Fatal("callback token did not resolve to the certificate identity")
+			}
+			checkStoredIdentity(t, rawLoginToken, sealed, cacIdentity{pivID: tc.wantID, commonName: tc.cert.Leaf.Subject.CommonName})
+			successes++
+			users = 1
+			checkUptime(t)
+		})
+	}
 
 	untrusted := newTestCert(t, nil, "Other CA", true)
 	for _, tc := range []struct {
@@ -314,10 +315,11 @@ func TestCACIdentity(t *testing.T) {
 		upns   []string
 		wantID string
 	}{
-		{"valid", []string{upn}, "0000000001"},
-		{"other persona", []string{"0000000001123452@mil"}, "0000000001"},
+		{"valid with DoD ID in common name", []string{upn}, "0000000001123454"},
+		{"other persona", []string{"0000000001123452@mil"}, "0000000001123452"},
 		{"missing", nil, ""},
 		{"duplicate", []string{upn, upn}, ""},
+		{"two personas in a single cert", []string{upn, "0000000001123452@mil"}, ""},
 		{"different identities", []string{upn, "0000000002123454@mil"}, ""},
 		{"wrong realm", []string{"0000000001123454@example.test"}, ""},
 		{"wrong length", []string{"0000000001@mil"}, ""},
@@ -326,8 +328,8 @@ func TestCACIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cert := &x509.Certificate{Subject: pkix.Name{CommonName: "TEST.0000000001"}, Policies: []x509.OID{pivAuthPolicy}, Extensions: []pkix.Extension{testUPNSAN(t, tc.upns...)}}
 			got, ok := identityFromCAC(cert)
-			if ok != (tc.wantID != "") || got.dodID != tc.wantID {
-				t.Fatalf("DoD ID = %q, ok = %v", got.dodID, ok)
+			if ok != (tc.wantID != "") || got.pivID != tc.wantID {
+				t.Fatalf("PIV ID = %q, ok = %v", got.pivID, ok)
 			}
 			cert.Policies = nil
 			if _, ok = identityFromCAC(cert); ok {

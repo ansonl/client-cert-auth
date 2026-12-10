@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func TestRedisLoginAndLogout(t *testing.T) {
 		pool.Close()
 		redisPool = old
 	})
-	editor := cacIdentity{dodID: "0000000001", commonName: "TEST.EDITOR"}
+	editor := cacIdentity{pivID: "0000000001123454", commonName: "TEST.EDITOR"}
 	rawLoginToken, err := issueLoginToken(editor)
 	if err != nil {
 		t.Fatal(err)
@@ -39,16 +40,14 @@ func TestRedisLoginAndLogout(t *testing.T) {
 	}
 	// Match the independent Java server lookup on the same database.
 	digest := sha256.Sum256([]byte(rawLoginToken))
-	key := "session:" + base64.StdEncoding.EncodeToString(digest[:])
+	key := "session:v2:" + base64.StdEncoding.EncodeToString(digest[:])
 	conn := pool.Get()
 	defer conn.Close()
-	fields, err := redis.StringMap(conn.Do("HGETALL", key))
+	sealed, err := redis.String(conn.Do("GET", key))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fields) != 2 || fields["dodId"] != editor.dodID || fields["commonName"] != editor.commonName {
-		t.Fatal("session key must resolve to the verified certificate identity")
-	}
+	checkStoredIdentity(t, rawLoginToken, sealed, editor)
 	if got := server.DB(2).TTL(key); got != 12*time.Hour {
 		t.Fatalf("session TTL = %v, want 12h", got)
 	}
@@ -92,6 +91,30 @@ func TestRedisLoginAndLogout(t *testing.T) {
 	}
 	if rawLoginToken, err := issueLoginToken(editor); rawLoginToken != "" || err == nil {
 		t.Fatal("issued token while Redis was unavailable")
+	}
+}
+
+func checkStoredIdentity(t *testing.T, token, encoded string, want cacIdentity) {
+	t.Helper()
+	sealed, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := sessionCipher(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aead.Open(nil, nil, sealed, []byte(sessionKey(token)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity map[string]string
+	if err = json.Unmarshal(plain, &identity); err != nil || len(identity) != 2 || identity["pivId"] != want.pivID || identity["commonName"] != want.commonName {
+		t.Fatal("session did not recover the verified identity")
+	}
+	sealed[len(sealed)-1] ^= 1
+	if _, err = aead.Open(nil, nil, sealed, []byte(sessionKey(token))); err == nil {
+		t.Fatal("accepted an altered identity")
 	}
 }
 

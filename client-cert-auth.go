@@ -40,8 +40,8 @@ func newAuthHandler(roots, intermediates *x509.CertPool, frontend string) http.H
 
 func (v *verifier) verifyClient(w http.ResponseWriter, r *http.Request) {
 	// Count every completed attempt once. A user counts only after session creation.
-	var authenticatedID string
-	defer func() { v.stats.recordLogin(authenticatedID) }()
+	var authenticatedDoDID string
+	defer func() { v.stats.recordLogin(authenticatedDoDID) }()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -79,7 +79,7 @@ func (v *verifier) verifyClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authenticatedID = identity.dodID
+	authenticatedDoDID = identity.pivID[:10] // The uptime counter counts each person across their CACs.
 	http.Redirect(w, r, v.frontend+"/user.html#token="+url.QueryEscape(rawLoginToken), http.StatusSeeOther)
 }
 

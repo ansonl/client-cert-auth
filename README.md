@@ -14,9 +14,9 @@ Users are counted once per verified DoD ID. Each `/verify` attempt counts as a s
 
 ## Certificates and sessions
 
-Verification checks the certificate chain, client authentication usage, and DoD PIV authentication policy. The DoD ID is the first ten digits of the certificate's PIV user principal name. Certificate revocation is unchecked. [DoD certificate profiles](https://dl.dod.cyber.mil/wp-content/uploads/pki-pke/pdf/unclass-dod_pki_nipr_cert_profiles.pdf)
+Verification checks the certificate chain, client authentication usage, and DoD PIV authentication policy. The session identifies the CAC holder by all 16 digits of the certificate's PIV authentication user principal name (`<16 digits>@mil`). The first ten digits are the person's DoD ID. The remaining six distinguish the affiliation. Two CACs with different affiliations have separate NAVFIT access. Certificate revocation is unchecked. [DoD certificate profiles](https://dl.dod.cyber.mil/wp-content/uploads/pki-pke/pdf/unclass-dod_pki_nipr_cert_profiles.pdf)
 
-Each login creates a Redis hash named `session:<digest>` with fields `dodId` and `commonName`. The digest is the standard Base64 encoding of the token’s SHA-256 hash. The session expires 12 hours after login.
+Each login creates a 12-hour Redis entry named `session:v2:<digest>`, where the digest is the standard Base64 encoding of the token’s SHA-256 hash. Its value holds the verified `pivId` and `commonName` encrypted with AES-GCM. The Java API opens it with a key derived from the browser’s bearer token. Earlier sessions require a fresh CAC login.
 
 ## Configuration
 

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -19,26 +23,42 @@ const sessionLifetime = 12 * time.Hour
 // The Java API derives this same key from the browser's bearer token.
 func sessionKey(rawLoginToken string) string {
 	digest := sha256.Sum256([]byte(rawLoginToken))
-	return "session:" + base64.StdEncoding.EncodeToString(digest[:])
+	return "session:v2:" + base64.StdEncoding.EncodeToString(digest[:])
 }
 
-var createSession = redis.NewScript(1, `
-if redis.call("EXISTS", KEYS[1]) ~= 0 then return 0 end
-redis.call("HSET", KEYS[1], "dodId", ARGV[1], "commonName", ARGV[2])
-redis.call("EXPIRE", KEYS[1], ARGV[3])
-return 1`)
+// The browser supplies the bearer token to Java to open this identity.
+// Only the lookup digest and the sealed identity are stored in Redis.
+func sessionCipher(rawLoginToken string) (cipher.AEAD, error) {
+	mac := hmac.New(sha256.New, []byte(rawLoginToken))
+	mac.Write([]byte("navfit99/session-identity/v2"))
+	block, err := aes.NewCipher(mac.Sum(nil))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
 
 // issueLoginToken returns the editor's session secret. Each NAVFIT file has its own UUID.
 func issueLoginToken(identity cacIdentity) (string, error) {
 	rawLoginToken := rand.Text()
-	conn := redisPool.Get()
-	defer conn.Close()
-	created, err := redis.Bool(createSession.Do(conn, sessionKey(rawLoginToken), identity.dodID, identity.commonName, int(sessionLifetime/time.Second)))
+	aead, err := sessionCipher(rawLoginToken)
 	if err != nil {
 		return "", err
 	}
-	if !created {
+	identityJSON, err := json.Marshal(map[string]string{"pivId": identity.pivID, "commonName": identity.commonName})
+	if err != nil {
+		return "", err
+	}
+	key := sessionKey(rawLoginToken)
+	sealed := aead.Seal(nil, nil, identityJSON, []byte(key))
+	conn := redisPool.Get()
+	defer conn.Close()
+	_, err = redis.String(conn.Do("SET", key, base64.StdEncoding.EncodeToString(sealed), "EX", int(sessionLifetime/time.Second), "NX"))
+	if err == redis.ErrNil {
 		return "", errors.New("session already exists")
+	}
+	if err != nil {
+		return "", err
 	}
 	return rawLoginToken, nil
 }

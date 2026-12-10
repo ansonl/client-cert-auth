@@ -15,17 +15,16 @@ var (
 	subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
 	pivUPNOID         = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 3}
 	pivAuthPolicy, _  = x509.ParseOID("2.16.840.1.101.3.2.1.3.13")
-	dodPIVLogin       = regexp.MustCompile(`^([0-9]{10})[0-9]{6}@(?i:mil)$`)
+	dodPIVLogin       = regexp.MustCompile(`^([0-9]{16})@(?i:mil)$`)
 	cnDoDIDSuffix     = regexp.MustCompile(`\.([0-9]{10})$`)
 )
 
 type cacIdentity struct {
-	dodID      string
+	pivID      string
 	commonName string
 }
 
-// The PIV authentication UPN contains the ten-digit EDIPI followed by six persona digits.
-// Use the EDIPI for file ownership and the certificate common name for display.
+// The full PIV authentication identifier includes the ten-digit EDIPI and six affiliation digits.
 func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 	name := cert.Subject.CommonName
 	if cert.IsCA || strings.TrimSpace(name) == "" || !slices.ContainsFunc(cert.Policies, pivAuthPolicy.Equal) {
@@ -33,14 +32,14 @@ func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 	}
 	for _, extension := range cert.Extensions {
 		if extension.Id.Equal(subjectAltNameOID) {
-			id := dodIDFromSAN(extension.Value)
-			if id == "" {
+			pivID := pivIDFromSAN(extension.Value)
+			if pivID == "" {
 				return cacIdentity{}, false
 			}
-			if suffix := cnDoDIDSuffix.FindStringSubmatch(name); suffix != nil && suffix[1] != id {
+			if suffix := cnDoDIDSuffix.FindStringSubmatch(name); suffix != nil && !strings.HasPrefix(pivID, suffix[1]) {
 				return cacIdentity{}, false
 			}
-			return cacIdentity{dodID: id, commonName: name}, true
+			return cacIdentity{pivID: pivID, commonName: name}, true
 		}
 	}
 	return cacIdentity{}, false
@@ -48,7 +47,7 @@ func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 
 // GeneralNames holds several kinds of identifiers. Only the typed UPN otherName
 // in the verified leaf identifies a NAVFIT account.
-func dodIDFromSAN(encoded cryptobyte.String) string {
+func pivIDFromSAN(encoded cryptobyte.String) string {
 	var names cryptobyte.String
 	if !encoded.ReadASN1(&names, der.SEQUENCE) || !encoded.Empty() {
 		return ""
