@@ -15,16 +15,16 @@ var (
 	subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
 	pivUPNOID         = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 3}
 	pivAuthPolicy, _  = x509.ParseOID("2.16.840.1.101.3.2.1.3.13")
-	dodPIVLogin       = regexp.MustCompile(`^([0-9]{16})@(?i:mil)$`)
+	dodPIVLogin       = regexp.MustCompile(`^([0-9]{10})[0-9]{6}@(?i:mil)$`)
 	cnDoDIDSuffix     = regexp.MustCompile(`\.([0-9]{10})$`)
 )
 
 type cacIdentity struct {
-	pivID      string
+	dodID      string
 	commonName string
 }
 
-// The full PIV authentication identifier includes the ten-digit EDIPI and six affiliation digits.
+// The PIV authentication UPN contains the ten-digit DoD ID followed by six affiliation digits.
 func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 	name := cert.Subject.CommonName
 	if cert.IsCA || strings.TrimSpace(name) == "" || !slices.ContainsFunc(cert.Policies, pivAuthPolicy.Equal) {
@@ -32,14 +32,14 @@ func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 	}
 	for _, extension := range cert.Extensions {
 		if extension.Id.Equal(subjectAltNameOID) {
-			pivID := pivIDFromSAN(extension.Value)
-			if pivID == "" {
+			dodID := dodIDFromSAN(extension.Value)
+			if dodID == "" {
 				return cacIdentity{}, false
 			}
-			if suffix := cnDoDIDSuffix.FindStringSubmatch(name); suffix != nil && !strings.HasPrefix(pivID, suffix[1]) {
+			if suffix := cnDoDIDSuffix.FindStringSubmatch(name); suffix != nil && suffix[1] != dodID {
 				return cacIdentity{}, false
 			}
-			return cacIdentity{pivID: pivID, commonName: name}, true
+			return cacIdentity{dodID: dodID, commonName: name}, true
 		}
 	}
 	return cacIdentity{}, false
@@ -47,7 +47,7 @@ func identityFromCAC(cert *x509.Certificate) (cacIdentity, bool) {
 
 // GeneralNames holds several kinds of identifiers. Only the typed UPN otherName
 // in the verified leaf identifies a NAVFIT account.
-func pivIDFromSAN(encoded cryptobyte.String) string {
+func dodIDFromSAN(encoded cryptobyte.String) string {
 	var names cryptobyte.String
 	if !encoded.ReadASN1(&names, der.SEQUENCE) || !encoded.Empty() {
 		return ""

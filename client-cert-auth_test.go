@@ -239,14 +239,17 @@ func TestVerifyOverTLS(t *testing.T) {
 
 	renewed := newTestCert(t, local, "Leaf only", false, x509.ExtKeyUsageClientAuth)
 	alternate := newTestCertWithUPN(t, local, editor, "0000000001123452@mil", false, x509.ExtKeyUsageClientAuth)
+	otherUser := newTestCertWithUPN(t, local, editor, "0000000002123454@mil", false, x509.ExtKeyUsageClientAuth)
 	for _, tc := range []struct {
-		name   string
-		cert   *tls.Certificate
-		wantID string
+		name      string
+		cert      *tls.Certificate
+		wantID    string
+		wantUsers int
 	}{
-		{"accepted chain issues Java-compatible token", clientCert, "0000000001123454"},
-		{"renewal with same PIV ID and new name", renewed, "0000000001123454"},
-		{"second CAC for same person has separate PIV ID", alternate, "0000000001123452"},
+		{"accepted chain issues Java-compatible token", clientCert, "0000000001", 1},
+		{"renewal with same DoD ID and new name", renewed, "0000000001", 1},
+		{"second affiliation has the same DoD ID", alternate, "0000000001", 1},
+		{"different DoD ID with same common name", otherUser, "0000000002", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := get(t, "/verify", tc.cert)
@@ -263,9 +266,9 @@ func TestVerifyOverTLS(t *testing.T) {
 			if rawLoginToken == "" || err != nil {
 				t.Fatal("callback token did not resolve to the certificate identity")
 			}
-			checkStoredIdentity(t, rawLoginToken, sealed, cacIdentity{pivID: tc.wantID, commonName: tc.cert.Leaf.Subject.CommonName})
+			checkStoredIdentity(t, rawLoginToken, sealed, cacIdentity{dodID: tc.wantID, commonName: tc.cert.Leaf.Subject.CommonName})
 			successes++
-			users = 1
+			users = tc.wantUsers
 			checkUptime(t)
 		})
 	}
@@ -315,8 +318,8 @@ func TestCACIdentity(t *testing.T) {
 		upns   []string
 		wantID string
 	}{
-		{"valid with DoD ID in common name", []string{upn}, "0000000001123454"},
-		{"other persona", []string{"0000000001123452@mil"}, "0000000001123452"},
+		{"valid with DoD ID in common name", []string{upn}, "0000000001"},
+		{"other persona", []string{"0000000001123452@mil"}, "0000000001"},
 		{"missing", nil, ""},
 		{"duplicate", []string{upn, upn}, ""},
 		{"two personas in a single cert", []string{upn, "0000000001123452@mil"}, ""},
@@ -324,12 +327,13 @@ func TestCACIdentity(t *testing.T) {
 		{"wrong realm", []string{"0000000001123454@example.test"}, ""},
 		{"wrong length", []string{"0000000001@mil"}, ""},
 		{"nonnumeric", []string{"A000000001123454@mil"}, ""},
+		{"nonnumeric affiliation", []string{"000000000112345A@mil"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cert := &x509.Certificate{Subject: pkix.Name{CommonName: "TEST.0000000001"}, Policies: []x509.OID{pivAuthPolicy}, Extensions: []pkix.Extension{testUPNSAN(t, tc.upns...)}}
 			got, ok := identityFromCAC(cert)
-			if ok != (tc.wantID != "") || got.pivID != tc.wantID {
-				t.Fatalf("PIV ID = %q, ok = %v", got.pivID, ok)
+			if ok != (tc.wantID != "") || got.dodID != tc.wantID {
+				t.Fatalf("DoD ID = %q, ok = %v", got.dodID, ok)
 			}
 			cert.Policies = nil
 			if _, ok = identityFromCAC(cert); ok {

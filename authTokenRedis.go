@@ -45,7 +45,7 @@ func issueLoginToken(identity cacIdentity) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	identityJSON, err := json.Marshal(map[string]string{"pivId": identity.pivID, "commonName": identity.commonName})
+	identityJSON, err := json.Marshal(map[string]string{"dodId": identity.dodID, "commonName": identity.commonName})
 	if err != nil {
 		return "", err
 	}

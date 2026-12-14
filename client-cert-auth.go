@@ -79,7 +79,7 @@ func (v *verifier) verifyClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authenticatedDoDID = identity.pivID[:10] // The uptime counter counts each person across their CACs.
+	authenticatedDoDID = identity.dodID
 	http.Redirect(w, r, v.frontend+"/user.html#token="+url.QueryEscape(rawLoginToken), http.StatusSeeOther)
 }
 

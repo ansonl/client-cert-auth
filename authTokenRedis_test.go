@@ -30,7 +30,7 @@ func TestRedisLoginAndLogout(t *testing.T) {
 		pool.Close()
 		redisPool = old
 	})
-	editor := cacIdentity{pivID: "0000000001123454", commonName: "TEST.EDITOR"}
+	editor := cacIdentity{dodID: "0000000001", commonName: "TEST.EDITOR"}
 	rawLoginToken, err := issueLoginToken(editor)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func checkStoredIdentity(t *testing.T, token, encoded string, want cacIdentity) 
 		t.Fatal(err)
 	}
 	var identity map[string]string
-	if err = json.Unmarshal(plain, &identity); err != nil || len(identity) != 2 || identity["pivId"] != want.pivID || identity["commonName"] != want.commonName {
+	if err = json.Unmarshal(plain, &identity); err != nil || len(identity) != 2 || identity["dodId"] != want.dodID || identity["commonName"] != want.commonName {
 		t.Fatal("session did not recover the verified identity")
 	}
 	sealed[len(sealed)-1] ^= 1
